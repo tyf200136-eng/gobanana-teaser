@@ -1,10 +1,43 @@
 import { html } from 'htm/preact';
 import { DCLogic } from './dc.js';
+import { setZoom } from './fit.js';
 const KEYS = ['`','1','2','3','4','5','6','7','8','9','0','-','=','⌫',
   '⇥','Q','W','E','R','T','Y','U','I','O','P','[',']','\\',
   '⇪','A','S','D','F','G','H','J','K','L',';',"'",'#','↵',
   '⇧','Z','X','C','V','B','N','M',',','.','/','?','⇧','↑',
   'fn','⌃','⌥','⌘','GoBanana','⌘','←','↓','→'];
+// ===== قطع البزل (المودبورد) =====
+const CELL = 100, MARGIN = 30, COLS = 3, ROWS = 2;
+const PIECE_BOX = CELL + MARGIN * 2;
+const PLAY_W = 520, PLAY_H = 446;
+const BOARD_X = (PLAY_W - COLS * CELL) / 2, BOARD_Y = 4;
+const SNAP = 26;
+// اتجاه البروز بين كل قطعتين: 1 = طالع، -1 = داخل
+const HZ = [[1, -1, 1]];          // الحد بين الصف الأول والثاني، لكل عمود
+const VT = [[-1, 1], [1, -1]];    // الحد بين الأعمدة، لكل صف
+const KNOB = [[0.34, 0], [0.40, 0, 0.42, -0.04, 0.38, -0.10], [0.32, -0.20, 0.40, -0.27, 0.50, -0.27],
+  [0.60, -0.27, 0.68, -0.20, 0.62, -0.10], [0.58, -0.04, 0.60, 0, 0.66, 0], [1, 0]];
+function side(px, py, dx, dy, nx, ny, d) {
+  const pt = (u, w) => {
+    const o = -w * d * CELL;
+    return `${(MARGIN + px + u * CELL * dx + o * nx).toFixed(1)} ${(MARGIN + py + u * CELL * dy + o * ny).toFixed(1)}`;
+  };
+  if (!d) return `L ${pt(1, 0)} `;
+  const [l1, c1, c2, c3, c4, l2] = KNOB;
+  const c = (a) => `C ${pt(a[0], a[1])} ${pt(a[2], a[3])} ${pt(a[4], a[5])} `;
+  return `L ${pt(l1[0], 0)} ` + c(c1) + c(c2) + c(c3) + c(c4) + `L ${pt(1, 0)} `;
+}
+const PIECES = [];
+for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+  const top = r === 0 ? 0 : -HZ[r - 1][c];
+  const bottom = r === ROWS - 1 ? 0 : HZ[r][c];
+  const left = c === 0 ? 0 : -VT[r][c - 1];
+  const right = c === COLS - 1 ? 0 : VT[r][c];
+  const d = `M ${MARGIN} ${MARGIN} ` + side(0, 0, 1, 0, 0, -1, top) + side(CELL, 0, 0, 1, 1, 0, right)
+    + side(CELL, CELL, -1, 0, 0, 1, bottom) + side(0, CELL, 0, -1, -1, 0, left) + 'Z';
+  PIECES.push({ r, c, d });
+}
+
 class Component extends DCLogic {
   componentDidMount() {
     this._t = setInterval(() => {
@@ -27,16 +60,58 @@ class Component extends DCLogic {
     const order = st.order || [2, 0, 3, 1];
     const sel = st.sel == null ? -1 : st.sel;
     const briefDone = order.join() === '0,1,2,3';
-    const strips = order.map((orig, pos) => ({
-      off: -orig * 118,
-      ring: briefDone ? '#FFD600' : (pos === sel ? '#FFD600' : '#2a2a2a'),
-      pick: () => {
-        if (briefDone) return;
-        if (sel === -1) return this.setState({ sel: pos });
-        const o = order.slice(); const t = o[sel]; o[sel] = o[pos]; o[pos] = t;
-        this.setState({ order: o, sel: -1 });
+    // السحب: نحرّك الشريحة مع الإصبع أو الماوس، والباقي يفسحون لها، ولما تفلتها تنزل في مكانها الجديد
+    const STEP = 122; // عرض الشريحة 118 + المسافة 4
+    const dragI = st.dragI == null ? -1 : st.dragI;
+    const dragDx = st.dragDx || 0;
+    const target = dragI === -1 ? -1 : Math.max(0, Math.min(3, Math.round(dragI + dragDx / STEP)));
+    const strips = order.map((orig, pos) => {
+      let tx = 0;
+      if (dragI !== -1) {
+        if (pos === dragI) tx = dragDx;
+        else if (dragI < target && pos > dragI && pos <= target) tx = -STEP;
+        else if (dragI > target && pos >= target && pos < dragI) tx = STEP;
       }
-    }));
+      const lifted = pos === dragI;
+      return {
+        off: -orig * 118,
+        ring: briefDone ? '#FFD600' : (lifted || pos === sel ? '#FFD600' : '#2a2a2a'),
+        tx, z: lifted ? 5 : 1,
+        shadow: lifted ? '0 18px 30px rgba(0,0,0,.6)' : 'none',
+        lift: lifted ? 'translateY(-8px) rotate(-2deg)' : '',
+        trans: lifted ? 'none' : 'transform .2s ease',
+        cursor: briefDone ? 'default' : (lifted ? 'grabbing' : 'grab'),
+        down: (e) => {
+          if (briefDone) return;
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          // كم بكسل في الشاشة يساوي بكسل في التصميم (يختلف بين الجوال والكمبيوتر)
+          this._ds = e.currentTarget.getBoundingClientRect().width / 118 || 1;
+          this._dx0 = e.clientX; this._moved = false;
+          this.setState({ dragI: pos, dragDx: 0 });
+        },
+        move: (e) => {
+          if (this._dx0 == null) return;
+          const d = (e.clientX - this._dx0) / this._ds;
+          if (Math.abs(d) > 6) this._moved = true;
+          this.setState({ dragDx: d });
+        },
+        up: () => {
+          if (this._dx0 == null) return;
+          this._dx0 = null;
+          if (!this._moved) {
+            // ضغطة بدون سحب: تشتغل الطريقة القديمة (اضغط شريحتين وتتبدّل)
+            this.setState({ dragI: null, dragDx: 0 });
+            if (sel === -1) return this.setState({ sel: pos });
+            if (sel === pos) return this.setState({ sel: -1 });
+            const o = order.slice(); const t = o[sel]; o[sel] = o[pos]; o[pos] = t;
+            return this.setState({ order: o, sel: -1 });
+          }
+          const o = order.slice(); const [m] = o.splice(pos, 1); o.splice(target, 0, m);
+          this.setState({ order: o, sel: -1, dragI: null, dragDx: 0 });
+        }
+      };
+    });
 
     // puzzle 2: memory
     const syms = ['/', '●', '▲', '■', '◆', '+'];
@@ -62,13 +137,48 @@ class Component extends DCLogic {
       };
     });
 
-    // puzzle 3: rotate tiles
-    const rots = st.rots || [1, 0, 3, 2, 1, 3, 0, 2, 1];
-    const moodDone = rots.every((r) => r % 4 === 0);
-    const tiles = rots.map((r, i) => ({
-      x: -(i % 3) * 130, y: -Math.floor(i / 3) * 130, deg: r * 90,
-      pick: () => { if (moodDone) return; const n = rots.slice(); n[i] = n[i] + 1; this.setState({ rots: n }); }
-    }));
+    // puzzle 3: jigsaw — اسحب القطع لمكانها، وإذا قربت منه تلصق لحالها
+    const pzInit = [[245, 236], [-28, 50], [-15, 270], [375, 270], [388, 50], [115, 236]];
+    const pz = st.pz || pzInit.map(([x, y]) => ({ x, y, ok: false }));
+    const moodDone = pz.every((q) => q.ok);
+    const pieces = PIECES.map((P, i) => {
+      const q = pz[i];
+      const tx = BOARD_X + P.c * CELL - MARGIN, ty = BOARD_Y + P.r * CELL - MARGIN;
+      const dragging = st.pzI === i;
+      return {
+        d: P.d, ax: MARGIN - P.c * CELL, ay: MARGIN - P.r * CELL,
+        x: q.ok ? tx : q.x, y: q.ok ? ty : q.y,
+        z: q.ok ? 1 : (dragging ? 30 : (st.pzTop === i ? 20 : 5 + i)),
+        shadow: q.ok ? 'none' : (dragging ? 'drop-shadow(0 14px 16px rgba(0,0,0,.7))' : 'drop-shadow(0 4px 6px rgba(0,0,0,.6))'),
+        trans: dragging ? 'none' : 'left .18s ease, top .18s ease',
+        cursor: q.ok ? 'default' : (dragging ? 'grabbing' : 'grab'),
+        stroke: q.ok ? 'rgba(0,0,0,0)' : 'rgba(255,214,0,.55)',
+        down: (e) => {
+          if (q.ok || moodDone) return;
+          e.preventDefault(); e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          this._ps = e.currentTarget.getBoundingClientRect().width / PIECE_BOX || 1;
+          this._p0 = { cx: e.clientX, cy: e.clientY, x: q.x, y: q.y };
+          this.setState({ pzI: i, pzTop: i });
+        },
+        move: (e) => {
+          if (!this._p0 || st.pzI !== i) return;
+          const n = pz.slice();
+          n[i] = { ...q,
+            x: Math.max(-40, Math.min(PLAY_W - PIECE_BOX + 40, this._p0.x + (e.clientX - this._p0.cx) / this._ps)),
+            y: Math.max(-20, Math.min(PLAY_H - PIECE_BOX + 30, this._p0.y + (e.clientY - this._p0.cy) / this._ps)) };
+          this.setState({ pz: n });
+        },
+        up: () => {
+          if (!this._p0) return;
+          this._p0 = null;
+          const n = pz.slice();
+          // قريبة من مكانها الصح؟ تلصق
+          if (Math.abs(q.x - tx) < SNAP && Math.abs(q.y - ty) < SNAP) n[i] = { ...q, ok: true };
+          this.setState({ pz: n, pzI: null });
+        }
+      };
+    });
 
     // door
     const dv = st.dv || [5, 5, 5];
@@ -90,13 +200,13 @@ class Component extends DCLogic {
     const prog = lid === 'closed'
       ? (st.opening ? 1 : Math.min((st.drag || 0) / 260, 1))
       : (st.closing ? 0 : 1 - Math.min((st.cdrag || 0) / 260, 1));
-    const openLid = () => { this.setState({ opening: true, dragging: false }); this._o = setTimeout(() => this.setState({ lid: 'open', opening: false, drag: 0 }), 950); };
-    const closeLid = () => { this.setState({ closing: true, dragging: false }); this._o = setTimeout(() => this.setState({ lid: 'closed', closing: false, cdrag: 0 }), 950); };
-    const objective = !briefDone ? 'افتح BRIEFS: البريف انفرم.'
-      : !trashDone ? 'افتح Trash: الفكرة تكسّرت.'
-      : !moodDone ? 'افتح MOODBOARD: الصورة ملخبطة.'
-      : !st.won ? 'معك ٣ أرقام. افتح STUDIO_B.' : 'لقيت نواف.';
-    const titles = { port: 'PORTFOLIO / أعمالنا', brief: 'BRIEFS / مدى_بريف.pdf', trash: 'Trash', mood: 'MOODBOARD / مدى.board', door: 'STUDIO_B / door.lock', end: 'STUDIO_B' };
+    const openLid = () => { this.setState({ opening: true, dragging: false }); this._o = setTimeout(() => { this.setState({ lid: 'open', opening: false, drag: 0 }); setTimeout(() => setZoom(true), 50); }, 950); };
+    const closeLid = () => { setZoom(false); this.setState({ closing: true, dragging: false }); this._o = setTimeout(() => this.setState({ lid: 'closed', closing: false, cdrag: 0 }), 950); };
+    const objective = !briefDone ? 'افتح ملف العميل: الورقة تقطّعت.'
+      : !trashDone ? 'افتح المحذوفات: الفكرة تكسّرت.'
+      : !moodDone ? 'افتح لوحة الإلهام: الصورة تخربطت.'
+      : !st.won ? 'معك ٣ أرقام. افتح استديو B.' : 'لقيت نواف.';
+    const titles = { port: 'أعمالنا', brief: 'ملف العميل / طلب مدى', trash: 'المحذوفات', mood: 'لوحة الإلهام / مدى', door: 'استديو B / القفل', end: 'استديو B' };
 
     return {
       isLock: s === 'lock', isDesk: s === 'desk',
@@ -118,24 +228,24 @@ class Component extends DCLogic {
       gripMove: (e) => { if (this._c0 == null) return; this.setState({ cdrag: Math.max(0, e.clientY - this._c0) }); },
       gripUp: () => { if (this._c0 == null) return; this._c0 = null; if ((st.cdrag || 0) > 70) { this.setState({ cgrab: false }); closeLid(); } else this.setState({ cdrag: 0, dragging: false, cgrab: false }); },
       unlock: () => this.setState({ screen: 'desk', win: 'brief', left: 180 }),
-      restart: () => this.setState({ screen: 'lock', win: '', left: 180, failed: false, won: false, toast: '', order: null, sel: null, flip: [], matched: [], rots: null, dv: null }),
+      restart: () => this.setState({ screen: 'lock', win: '', left: 180, failed: false, won: false, toast: '', order: null, sel: null, flip: [], matched: [], pz: null, pzI: null, dv: null }),
       failed: !!st.failed, left,
       clock, clockColor: left <= 60 ? '#FFD600' : '#cfcfcf',
       tText, tColor, tClass, tPct: Math.round(left / 180 * 100),
       hasPing: !!ping && !st.won, ping, urgent: left <= 30 && !st.won && !st.failed,
       slots: [
-        { label: 'الإنسايت', digit: briefDone ? '0' : '?', bg: briefDone ? '#FFD600' : '#1c1c1c', fg: briefDone ? '#0B0B0B' : '#9a9a9a' },
+        { label: 'الشعار', digit: moodDone ? '7' : '?', bg: moodDone ? '#FFD600' : '#1c1c1c', fg: moodDone ? '#0B0B0B' : '#9a9a9a' },
         { label: 'الفكرة', digit: trashDone ? '6' : '?', bg: trashDone ? '#FFD600' : '#1c1c1c', fg: trashDone ? '#0B0B0B' : '#9a9a9a' },
-        { label: 'اللوك والشعار', digit: moodDone ? '7' : '?', bg: moodDone ? '#FFD600' : '#1c1c1c', fg: moodDone ? '#0B0B0B' : '#9a9a9a' }
+        { label: 'ورقة العميل', digit: briefDone ? '0' : '?', bg: briefDone ? '#FFD600' : '#1c1c1c', fg: briefDone ? '#0B0B0B' : '#9a9a9a' }
       ],
       objective,
       hasToast: !!st.toast, toast: st.toast || '',
       icons: [
-        { name: 'BRIEFS', fill: '#3a3a3a', open: open('brief'), done: briefDone },
-        { name: 'Trash', fill: '#555555', open: open('trash'), done: trashDone },
-        { name: 'MOODBOARD', fill: '#3a3a3a', open: open('mood'), done: moodDone },
-        ...(st.won && left >= 60 ? [{ name: 'PORTFOLIO', fill: '#FFD600', open: open('port'), done: false }] : []),
-        { name: 'STUDIO_B', fill: allDone ? '#FFD600' : '#222222', open: st.won ? open('end') : (allDone ? open('door') : () => this.setState({ toast: 'الباب مقفل. تحتاج ٣ أرقام.' })), done: !!st.won }
+        { name: 'ملف العميل', fill: '#3a3a3a', open: open('brief'), done: briefDone },
+        { name: 'المحذوفات', fill: '#555555', open: open('trash'), done: trashDone },
+        { name: 'لوحة الإلهام', fill: '#3a3a3a', open: open('mood'), done: moodDone },
+        ...(st.won && left >= 60 ? [{ name: 'أعمالنا', fill: '#FFD600', open: open('port'), done: false }] : []),
+        { name: 'استديو B', fill: allDone ? '#FFD600' : '#222222', open: st.won ? open('end') : (allDone ? open('door') : () => this.setState({ toast: 'الباب مقفل. تحتاج ٣ أرقام.' })), done: !!st.won }
       ],
       hasWin: !!w, winTitle: titles[w] || '',
       closeWin: () => this.setState({ win: '' }),
@@ -150,29 +260,29 @@ class Component extends DCLogic {
         { tag: 'تجهيز المساحة', bg: '#F4F4F4', fg: '#0B0B0B', sl: '#FFD600' },
         { tag: 'إدارة المحتوى', bg: '#0B0B0B', fg: '#F4F4F4', sl: '#F4F4F4' }
       ],
-      strips, briefDone, cards, trashDone, tiles, moodDone, dials,
+      strips, briefDone, cards, trashDone, pieces, moodDone, playW: PLAY_W, playH: PLAY_H, boardX: BOARD_X, boardY: BOARD_Y, box: PIECE_BOX, dials,
       tryDoor: () => dv.join('') === '067' ? this.setState({ won: true, win: 'end' }) : this.setState({ toast: 'الباب ما انفتح. رتّب الأرقام زي ما جمعتها.' })
     };
   }
 }
-Component.prototype.template = function (v) { return html`<div style="width:1280px;height:800px;box-sizing:border-box;background:#0B0B0B;font-family:'IBM Plex Sans Arabic',sans-serif;color:#F4F4F4;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;position:relative;perspective:3200px;perspective-origin:50% 45%">
+Component.prototype.template = function (v) { return html`<div style="width:1280px;height:800px;box-sizing:border-box;background:#0B0B0B;font-family:'IBM Plex Sans Arabic',sans-serif;color:#F4F4F4;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:visible;position:relative;perspective:3200px;perspective-origin:50% 45%">
 <div style="position:absolute;left:640px;top:0;width:0;height:0;transform-style:preserve-3d">
 <div style=${`position:absolute;left:0;top:0;transform-style:preserve-3d;transform:translateY(${v.wY}px) scale(${v.wS}) rotateX(${v.wT}deg);transition:${v.lidTrans}`}>
-<div aria-hidden="true" style="position:absolute;left:-640px;top:26px;width:1280px;height:780px;transform-origin:50% 0;transform:rotateX(90deg);background:radial-gradient(ellipse at 50% 50%,rgba(0,0,0,.9),transparent 70%);filter:blur(20px)"></div>
-<div aria-hidden="true" style="position:absolute;left:-580px;top:0;width:1160px;height:700px;transform-origin:50% 0;transform:rotateX(90deg);background:linear-gradient(180deg,#2b2b2d,#232325);border-radius:4px 4px 26px 26px;box-shadow:inset 0 0 0 1px #3a3a3c;transform-style:preserve-3d">
-<div dir="ltr" style="position:absolute;top:60px;left:110px;width:940px;display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:9px;transform-style:preserve-3d">
+<div aria-hidden="true" style="position:absolute;left:-640px;top:32px;width:1280px;height:780px;transform-origin:50% 0;transform:rotateX(90deg);background:radial-gradient(ellipse at 50% 50%,rgba(0,0,0,.85),rgba(0,0,0,.45) 40%,transparent 72%)"></div>
+<div aria-hidden="true" style="position:absolute;left:-560px;top:0;width:1120px;height:684px;transform-origin:50% 0;transform:rotateX(90deg);background:linear-gradient(180deg,#2c2c2e,#242426);border-radius:10px 10px 22px 22px;box-shadow:inset 0 0 0 1px #3a3a3c, inset 0 -2px 0 #3e3e41;transform-style:preserve-3d">
+<div dir="ltr" style="position:absolute;top:56px;left:90px;width:940px;display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:9px;transform-style:preserve-3d">
 ${(v.kb || []).map((k, i1) => html`<span style=${`grid-column:span ${k.span};height:48px;display:block;position:relative;transform-style:preserve-3d`}><span style=${`position:absolute;inset:0;transform:translateZ(9px);background:${k.cap};border-radius:7px;box-shadow:inset 0 1px 0 #333336;display:flex;align-items:center;justify-content:center;font-family:Inter,sans-serif;font-size:15px;font-weight:600;color:${k.ink}`}>${k.l}</span><span style=${`position:absolute;left:2px;right:2px;bottom:0;height:9px;transform-origin:50% 100%;transform:rotateX(-90deg);background:${k.side};border-radius:0 0 5px 5px;display:block`}></span></span>`)}
 </div>
-<div style="position:absolute;bottom:50px;left:50%;width:440px;height:230px;margin-left:-220px;background:#28282a;border:1px solid #3a3a3c;border-radius:16px"></div>
+<div style="position:absolute;bottom:40px;left:50%;width:440px;height:230px;margin-left:-220px;background:#29292b;border:1px solid #3a3a3c;border-radius:14px"></div>
 </div>
-<div aria-hidden="true" style="position:absolute;left:-580px;top:0;width:1160px;height:26px;transform:translateZ(700px);background:linear-gradient(180deg,#3a3a3c,#1b1b1c);border-radius:0 0 14px 14px"><span style="position:absolute;left:50%;top:0;width:150px;height:8px;margin-left:-75px;background:#141414;border-radius:0 0 8px 8px;display:block"></span></div>
+<div aria-hidden="true" style="position:absolute;left:-560px;top:0;width:1120px;height:30px;transform:translateZ(684px);background:linear-gradient(180deg,#48484b 0,#343436 2px,#262628 55%,#161617 100%);border-radius:22px 22px 22px 22px / 3px 3px 20px 20px;box-shadow:0 1px 0 #0c0c0d"><span style="position:absolute;left:50%;top:0;width:170px;height:9px;margin-left:-85px;background:radial-gradient(ellipse 50% 100% at 50% 0,#141415 0%,#1d1d1f 55%,rgba(38,38,40,0) 100%);border-radius:0 0 85px 85px / 0 0 9px 9px;display:block"></span></div>
 <div style=${`position:absolute;left:-560px;top:-694px;width:1120px;height:680px;transform-origin:50% 100%;transform:rotateX(${v.lidA}deg);transform-style:preserve-3d;transition:${v.lidTrans}`}>
-<div aria-hidden="true" style="position:absolute;inset:0;transform:rotateX(180deg) translateZ(1px);backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:10px 10px 26px 26px;background:linear-gradient(160deg,#3a3a3d 0%,#28282a 45%,#1e1e20 100%);box-shadow:inset 0 0 0 1px #4a4a4d;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px">
+<div aria-hidden="true" style="position:absolute;inset:0;transform:rotateX(180deg) translateZ(1px);backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:10px 10px 22px 22px;background:linear-gradient(160deg,#3a3a3d 0%,#28282a 45%,#1e1e20 100%);box-shadow:inset 0 0 0 1px #4a4a4d;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px">
 <img src="/logo-white.png" alt="GoBanana Creative Agency" style="width:640px;height:auto;display:block" />
 </div>
-<div aria-hidden="true" style="position:absolute;left:0;top:0;width:1120px;height:16px;transform-origin:50% 0;transform:rotateX(90deg);background:linear-gradient(#4a4a4d,#2a2a2c);border-radius:8px"></div>
+<div aria-hidden="true" style="position:absolute;left:0;top:0;width:1120px;height:12px;transform-origin:50% 0;transform:rotateX(90deg);background:linear-gradient(#4a4a4d,#2a2a2c);border-radius:0 0 22px 22px / 0 0 12px 12px"></div>
 <div style="position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden">
-<div style="width:1120px;height:680px;background:#1a1a1a;border:1px solid #2e2e2e;border-radius:26px 26px 10px 10px;box-sizing:border-box;padding:16px;position:relative">
+<div id="lt-screen" style="width:1120px;height:680px;background:#1a1a1a;border:1px solid #2e2e2e;border-radius:22px 22px 10px 10px;box-sizing:border-box;padding:16px;position:relative">
 ${v.showGrip ? html`<div onPointerDown=${v.gripDown} title="اسحب لتحت عشان تسكّره" style="position:absolute;left:300px;right:300px;top:-4px;height:26px;z-index:8;cursor:ns-resize;touch-action:none;user-select:none;display:flex;align-items:center;justify-content:center"><span aria-hidden="true" style="width:110px;height:6px;border-radius:3px;background:#5a5a5e;display:block"></span></div>` : null}
 <div style="width:100%;height:100%;background:#050505;border-radius:10px;position:relative;overflow:hidden">
 
@@ -187,7 +297,7 @@ ${v.isLock ? html`
 <div style="width:540px;display:flex;flex-direction:column;gap:14px;align-items:center;text-align:center;position:relative">
 <div class="lat" style="font-size:92px;font-weight:900;line-height:1">8:57</div>
 <h1 style="margin:0;font-size:34px">هذا اللابتوب ضايع.</h1>
-<p style="margin:0;font-size:16px;color:#cfcfcf">إذا لقيته، رجّعه لـ GoBanana. — نواف، الكرييتف دايركتور</p>
+<p style="margin:0;font-size:16px;color:#cfcfcf">إذا لقيته، رجّعه لـ GoBanana. — نواف، المدير الإبداعي</p>
 <div style="display:flex;flex-direction:column;gap:8px;width:100%;text-align:right">
 <div style="background:rgba(30,30,30,.94);border:1px solid #2a2a2a;border-radius:12px;padding:10px 14px;font-size:14px"><b style="color:#FFD600">نواف · ٢:٠٧ ص</b> باقي شي بسيط.</div>
 <div style="background:rgba(30,30,30,.94);border:1px solid #2a2a2a;border-radius:12px;padding:10px 14px;font-size:14px"><b style="color:#FFD600">ريم · الحين</b> العميل وصل! الاجتماع بعد ٣ دقايق ونواف مختفي!!</div>
@@ -223,7 +333,7 @@ ${v.hasToast ? html`<div style="background:#F4F4F4;color:#0B0B0B;border-radius:8
 ${(v.icons || []).map((ic, i3) => html`
 <button type="button" class="ic" onClick=${ic.open} style="background:none;border:0;border-radius:10px;padding:10px 4px;color:#F4F4F4;display:flex;flex-direction:column;align-items:center;gap:6px;position:relative">
 <svg width="52" height="42" viewBox="0 0 54 44" aria-hidden="true"><path d="M2 8a4 4 0 0 1 4-4h14l5 5h23a4 4 0 0 1 4 4v25a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z" fill=${ic.fill}></path></svg>
-<span class="mono" dir="ltr" style="font-size:12px">${ic.name}</span>
+<span dir="auto" style="font-size:12px;font-weight:600">${ic.name}</span>
 ${ic.done ? html`<span style="position:absolute;top:4px;left:22px;background:#FFD600;color:#0B0B0B;border-radius:999px;font-size:11px;font-weight:700;padding:0 6px">✓</span>` : null}
 </button>
 `)}
@@ -232,27 +342,27 @@ ${ic.done ? html`<span style="position:absolute;top:4px;left:22px;background:#FF
 ${v.hasWin ? html`
 <div style="position:absolute;top:18px;left:278px;width:560px;height:600px;background:#141414;border:1px solid #2e2e2e;border-radius:12px;box-shadow:0 30px 60px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden;z-index:2">
 <div style="height:36px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 12px;background:#1c1c1c;border-bottom:1px solid #2a2a2a">
-<span class="mono" dir="ltr" style="font-size:13px;color:#cfcfcf">${v.winTitle}</span>
+<span dir="rtl" style="font-size:13px;color:#cfcfcf">${v.winTitle}</span>
 <button type="button" onClick=${v.closeWin} aria-label="إغلاق" style="width:30px;height:30px;background:none;border:0;color:#cfcfcf;font-size:18px">×</button>
 </div>
 <div style="flex-grow:1;padding:14px 20px;position:relative;display:flex;flex-direction:column;gap:10px;align-items:center">
 
 ${v.wBrief ? html`
-<h2 style="margin:0;font-size:22px;align-self:stretch">البريف انفرم.</h2>
-<p style="margin:0;font-size:14px;color:#9a9a9a;align-self:stretch">اضغط على شريحتين عشان تبدّل مكانهم، لين تركب الصفحة.</p>
+<h2 style="margin:0;font-size:22px;align-self:stretch">ورقة العميل تقطّعت.</h2>
+<p style="margin:0;font-size:14px;color:#9a9a9a;align-self:stretch">اسحب الشرائح ورتّبها لين تركب الصفحة.</p>
 <div dir="ltr" style="display:flex;gap:4px">
 ${(v.strips || []).map((s, i4) => html`
-<button type="button" onClick=${s.pick} aria-label="شريحة" style=${`width:118px;height:230px;position:relative;overflow:hidden;border:0;outline:3px solid ${s.ring};outline-offset:-3px;border-radius:4px;background:#F4F4F4`}>
+<button type="button" onPointerDown=${s.down} onPointerMove=${s.move} onPointerUp=${s.up} onPointerCancel=${s.up} aria-label="شريحة" style=${`width:118px;height:230px;position:relative;overflow:hidden;border:0;outline:3px solid ${s.ring};outline-offset:-3px;border-radius:4px;background:#F4F4F4;touch-action:none;user-select:none;-webkit-user-select:none;cursor:${s.cursor};z-index:${s.z};box-shadow:${s.shadow};transform:translateX(${s.tx}px) ${s.lift};transition:${s.trans}`}>
 <span style=${`position:absolute;top:0;left:${s.off}px;width:472px;height:230px;display:block;background:#F4F4F4;color:#0B0B0B`}>
 <span aria-hidden="true" style="position:absolute;left:30px;top:-20px;width:46px;height:280px;background:#FFD600;transform:skewX(-23deg);display:block"></span>
-<span class="mono" style="position:absolute;top:18px;right:22px;font-size:12px;font-weight:700">INSIGHT · مَدى</span>
+<span class="mono" style="position:absolute;top:18px;right:22px;font-size:12px;font-weight:700">ملاحظة · مَدى</span>
 <span dir="rtl" style="position:absolute;top:58px;right:22px;width:330px;text-align:right;font-family:'IBM Plex Sans Arabic',sans-serif;font-size:34px;font-weight:700;line-height:1.3">الناس تتذكر العطر من اللي حولهم.</span>
 <span class="lat" style="position:absolute;bottom:16px;right:22px;font-size:12px;font-weight:800;letter-spacing:.1em">GOBANANA / 01</span>
 </span>
 </button>
 `)}
 </div>
-${v.briefDone ? html`<div style="background:#FFD600;color:#0B0B0B;border-radius:10px;padding:10px 16px;font-weight:700;display:flex;gap:12px;align-items:center">ركبت الإنسايت. الرقم الأول: <span class="mono" style="font-size:26px">0</span></div>` : null}
+${v.briefDone ? html`<div style="background:#FFD600;color:#0B0B0B;border-radius:10px;padding:10px 16px;font-weight:700;display:flex;gap:12px;align-items:center">رجّعت ورقة العميل. الرقم الأول: <span class="mono" style="font-size:26px">0</span></div>` : null}
 ` : null}
 
 ${v.wTrash ? html`
@@ -263,30 +373,30 @@ ${(v.cards || []).map((c, i5) => html`
 <button type="button" onClick=${c.pick} aria-label="بطاقة" style=${`height:92px;border-radius:10px;border:1px solid #333;background:${c.bg};color:${c.fg};font-size:34px;font-weight:900;display:flex;align-items:center;justify-content:center`} class="lat">${c.face}</button>
 `)}
 </div>
-${v.trashDone ? html`<div style="background:#FFD600;color:#0B0B0B;border-radius:10px;padding:10px 16px;font-weight:700;display:flex;gap:12px;align-items:center">رجعت الفكرة: نصوّر اللي التفتوا، مو العطر. الرقم الثاني: <span class="mono" style="font-size:26px">6</span></div>` : null}
+${v.trashDone ? html`<div style="background:#FFD600;color:#0B0B0B;border-radius:10px;padding:10px 16px;font-weight:700;display:flex;gap:12px;align-items:center">رجعت الفكرة: نصوّر الناس اللي يلتفتون للعطر، مو العطر نفسه. الرقم الثاني: <span class="mono" style="font-size:26px">6</span></div>` : null}
 ` : null}
 
 ${v.wMood ? html`
-<h2 style="margin:0;font-size:22px;align-self:stretch">المودبورد ملخبط.</h2>
-<p style="margin:0;font-size:14px;color:#9a9a9a;align-self:stretch">اضغط على أي مربع يلف. عدّلها كلها لين تطلع الصورة.</p>
-<div dir="ltr" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;width:390px">
-${(v.tiles || []).map((t, i6) => html`
-<button type="button" onClick=${t.pick} aria-label="مربع" class="tl" style=${`width:128px;height:128px;position:relative;overflow:hidden;border:0;background:#0B0B0B;transform:rotate(${t.deg}deg)`}>
-<span style=${`position:absolute;left:${t.x}px;top:${t.y}px;width:390px;height:390px;display:block;background:radial-gradient(circle at 70% 30%,#2a2a2a,#0B0B0B 60%)`}>
-<span aria-hidden="true" style="position:absolute;left:150px;top:-40px;width:80px;height:480px;background:#FFD600;transform:skewX(-23deg);display:block"></span>
-<span dir="rtl" style="position:absolute;top:26px;right:24px;font-family:'IBM Plex Sans Arabic',sans-serif;font-size:30px;font-weight:700;color:#F4F4F4">عطر ما ينشاف…</span>
-<span dir="rtl" style="position:absolute;bottom:40px;left:24px;font-family:'IBM Plex Sans Arabic',sans-serif;font-size:44px;font-weight:700;color:#F4F4F4">ينحس.</span>
-<span class="mono" style="position:absolute;bottom:14px;right:20px;font-size:11px;color:#9a9a9a">MOODBOARD · مَدى</span>
-</span>
-</button>
-`)}
+<h2 style="margin:0;font-size:22px;align-self:stretch">لوحة الإلهام تخربطت.</h2>
+<p style="margin:0;font-size:14px;color:#9a9a9a;align-self:stretch">اسحب كل قطعة لمكانها، وإذا قربت منه بتلصق لحالها.</p>
+<div dir="ltr" style=${`position:relative;width:${v.playW}px;height:${v.playH}px;flex-shrink:0`}>
+<div aria-hidden="true" style=${`position:absolute;left:${v.boardX}px;top:${v.boardY}px;width:300px;height:200px;border:1px dashed #444;box-sizing:content-box;margin:-1px 0 0 -1px;opacity:${v.moodDone ? 1 : .2};transition:opacity .4s;overflow:hidden`}><span style="position:absolute;inset:0;display:block;background:radial-gradient(circle at 70% 30%,#2e2e2e,#0B0B0B 65%)"><span aria-hidden="true" style="position:absolute;left:112px;top:-30px;width:58px;height:260px;background:#FFD600;transform:skewX(-23deg);display:block"></span><span dir="rtl" style="position:absolute;top:18px;right:16px;font-family:'IBM Plex Sans Arabic',sans-serif;font-size:24px;font-weight:700;color:#F4F4F4">عطر ما ينشاف…</span><span dir="rtl" style="position:absolute;bottom:26px;left:18px;font-family:'IBM Plex Sans Arabic',sans-serif;font-size:38px;font-weight:700;color:#F4F4F4">ينحس.</span><span class="mono" style="position:absolute;bottom:10px;right:14px;font-size:10px;color:#9a9a9a">لوحة الإلهام · مَدى</span></span></div>
+${(v.moodDone ? [] : v.pieces || []).map((q, i6) => html`
+<div style=${`position:absolute;left:${q.x}px;top:${q.y}px;width:${v.box}px;height:${v.box}px;z-index:${q.z};filter:${q.shadow};transition:${q.trans};pointer-events:none`}>
+<div onPointerDown=${q.down} onPointerMove=${q.move} onPointerUp=${q.up} onPointerCancel=${q.up} aria-label="قطعة" style=${`position:absolute;inset:0;clip-path:path('${q.d}');-webkit-clip-path:path('${q.d}');pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;cursor:${q.cursor}`}>
+<span style=${`position:absolute;left:${q.ax}px;top:${q.ay}px;width:300px;height:200px;display:block`}><span style="position:absolute;inset:0;display:block;background:radial-gradient(circle at 70% 30%,#2e2e2e,#0B0B0B 65%)"><span aria-hidden="true" style="position:absolute;left:112px;top:-30px;width:58px;height:260px;background:#FFD600;transform:skewX(-23deg);display:block"></span><span dir="rtl" style="position:absolute;top:18px;right:16px;font-family:'IBM Plex Sans Arabic',sans-serif;font-size:24px;font-weight:700;color:#F4F4F4">عطر ما ينشاف…</span><span dir="rtl" style="position:absolute;bottom:26px;left:18px;font-family:'IBM Plex Sans Arabic',sans-serif;font-size:38px;font-weight:700;color:#F4F4F4">ينحس.</span><span class="mono" style="position:absolute;bottom:10px;right:14px;font-size:10px;color:#9a9a9a">لوحة الإلهام · مَدى</span></span></span>
 </div>
-${v.moodDone ? html`<div style="background:#FFD600;color:#0B0B0B;border-radius:10px;padding:10px 16px;font-weight:700;display:flex;gap:12px;align-items:center">طلع اللوك والشعار. الرقم الثالث: <span class="mono" style="font-size:26px">7</span></div>` : null}
+<svg aria-hidden="true" width=${v.box} height=${v.box} style="position:absolute;inset:0;overflow:visible"><path d=${q.d} fill="none" stroke=${q.stroke} stroke-width="1.5"></path></svg>
+</div>
+`)}
+${v.moodDone ? html`<div dir="rtl" style="position:absolute;left:50%;top:250px;transform:translateX(-50%);white-space:nowrap;background:#FFD600;color:#0B0B0B;border-radius:10px;padding:10px 16px;font-weight:700;display:flex;gap:12px;align-items:center">طلع الشعار. الرقم الثالث: <span class="mono" style="font-size:26px">7</span></div>` : null}
+</div>
+
 ` : null}
 
 ${v.wDoor ? html`
 <h2 style="margin:0;font-size:22px;align-self:stretch">باب استديو B</h2>
-<p style="margin:0;font-size:14px;color:#9a9a9a;align-self:stretch">آخر بطاقة دخول: نواف · ٢:٣١ ص. القفل يبي ٣ أرقام بالترتيب.</p>
+<p style="margin:0;font-size:14px;color:#9a9a9a;align-self:stretch">آخر واحد دخل: نواف، الساعة ٢:٣١ ص. القفل يبي ٣ أرقام بالترتيب.</p>
 <div dir="ltr" style="display:flex;gap:18px;margin-top:20px">
 ${(v.dials || []).map((d, i7) => html`
 <div style="display:flex;flex-direction:column;align-items:center;gap:8px">
@@ -315,9 +425,9 @@ ${(v.works || []).map((wk, i8) => html`
 ${v.wEnd ? html`
 <div style="position:absolute;inset:0;background:#0B0B0B;padding:24px 28px;display:flex;flex-direction:column;gap:12px;overflow:hidden">
 <div aria-hidden="true" style="position:absolute;left:30px;top:-40px;width:50px;height:640px;background:#FFD600;transform:skewX(-23deg)"></div>
-<span class="mono" dir="ltr" style="font-size:12px;color:#FFD600;align-self:flex-end">STUDIO_B · DOOR OPEN</span>
+<span style="font-size:13px;font-weight:700;color:#FFD600;align-self:flex-end">استديو B · الباب انفتح</span>
 <p style="margin:0;font-size:17px;line-height:1.7;max-width:410px">لقيته. نواف كان في استديو B طول الليل يجهّز إطلاقنا. وإنت جهّزت اجتماع العميل بداله:</p>
-<div style="background:#F4F4F4;color:#0B0B0B;border-radius:10px;padding:12px 14px;font-size:14px;line-height:1.8;max-width:410px"><b>الإنسايت:</b> الناس تتذكر العطر من اللي حولهم.<br /><b>الفكرة:</b> نصوّر اللي التفتوا، مو العطر.<br /><b>الشعار:</b> عطر ما ينشاف… ينحس.</div>
+<div style="background:#F4F4F4;color:#0B0B0B;border-radius:10px;padding:12px 14px;font-size:14px;line-height:1.8;max-width:410px"><b>الملاحظة:</b> الناس تتذكر العطر من اللي حولهم.<br /><b>الفكرة:</b> نصوّر الناس اللي يلتفتون للعطر، مو العطر نفسه.<br /><b>الشعار:</b> عطر ما ينشاف… ينحس.</div>
 <h2 class="lat" dir="ltr" style="margin:0;font-size:34px;font-weight:900;line-height:1;text-align:right">IDEAS THAT<br />MOVE PEOPLE.</h2>
 <p style="margin:0;font-size:14px;color:#cfcfcf">خلّصتها وباقي <b class="mono" style="color:#FFD600">${v.tText}</b>. GoBanana تنطلق [تاريخ الإطلاق]. كودك: <b class="mono">[الكود]</b></p>
 ${v.early ? html`<button type="button" onClick=${v.openPort} style="align-self:flex-start;background:#F4F4F4;color:#0B0B0B;border:0;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:700;text-align:right">خلّصت بدري! انفتح لك ملف أعمالنا ←</button>` : null}
