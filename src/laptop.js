@@ -310,7 +310,7 @@ ${(v.works || []).map((wk, i8) => html`
 </div>
 `)}
 </div>
-<a href="#" class="lat" style="align-self:flex-start;margin-top:auto;background:#FFD600;color:#0B0B0B;text-decoration:none;font-weight:800;padding:11px 24px;border-radius:999px;font-size:14px;letter-spacing:.04em">LET'S CREATE →</a>
+<a href="#" class="lat" dir="ltr" style="align-self:flex-start;margin-top:auto;background:#FFD600;color:#0B0B0B;text-decoration:none;font-weight:800;padding:11px 24px;border-radius:999px;font-size:14px;letter-spacing:.04em">LET'S CREATE →</a>
 ` : null}
 
 ${v.wEnd ? html`
@@ -323,7 +323,7 @@ ${v.wEnd ? html`
 <p style="margin:0;font-size:14px;color:#cfcfcf">خلّصتها وباقي <b class="mono" style="color:#FFD600">${v.tText}</b>. GoBanana تنطلق [تاريخ الإطلاق]. كودك: <b class="mono">[الكود]</b></p>
 ${v.early ? html`<button type="button" onClick=${v.openPort} style="align-self:flex-start;background:#F4F4F4;color:#0B0B0B;border:0;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:700;text-align:right">خلّصت بدري! انفتح لك ملف أعمالنا ←</button>` : null}
 ${v.late ? html`<div style="display:flex;gap:10px;align-items:center;font-size:13px;color:#cfcfcf">خلّصها وباقي دقيقة أو أكثر عشان ينفتح لك ملف أعمالنا. <button type="button" onClick=${v.restart} style="background:none;border:1px solid #FFD600;color:#FFD600;border-radius:999px;padding:6px 14px;font-size:13px;white-space:nowrap">العب مرة ثانية</button></div>` : null}
-<a href="#" class="lat" style="align-self:flex-start;margin-top:auto;background:#FFD600;color:#0B0B0B;text-decoration:none;font-weight:800;padding:11px 24px;border-radius:999px;font-size:14px;letter-spacing:.04em">LET'S CREATE →</a>
+<a href="#" class="lat" dir="ltr" style="align-self:flex-start;margin-top:auto;background:#FFD600;color:#0B0B0B;text-decoration:none;font-weight:800;padding:11px 24px;border-radius:999px;font-size:14px;letter-spacing:.04em">LET'S CREATE →</a>
 </div>
 ` : null}
 
