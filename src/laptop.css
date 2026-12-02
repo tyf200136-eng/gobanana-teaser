@@ -1,0 +1,10 @@
+body{margin:0;background:#0B0B0B}
+a{color:#FFD600}a:hover{color:#fff}
+.mono{font-family:'Courier Prime',monospace;letter-spacing:.03em}
+.lat{font-family:Inter,sans-serif}
+button{font-family:inherit;cursor:pointer;padding:0}
+.ic:hover{background:rgba(255,214,0,.12) !important}
+.tl{transition:transform .25s ease}
+@keyframes gbp{50%{opacity:.25}}
+.pulse{animation:gbp .5s steps(1) infinite}
+.slow{animation:gbp 1s steps(1) infinite}
